@@ -437,19 +437,23 @@ impl LearnToken {
     /// intended workflow is:
     ///
     /// 1. Call `snapshot(ledger_height)` to announce the snapshot.
-    /// 2. Call `record_balance_snapshot(address, ledger_height)` once for each
-    ///    address whose balance must be preserved (e.g. every voter).
+    /// 2. Call `record_balance_snapshot(address, ledger_height)` for each
+    ///    address whose balance must be preserved (e.g. every voter). Recording
+    ///    may span many ledgers, as long as `ledger_height` is not in the future.
     /// 3. Read the result back with [`Self::balance_at`].
     ///
     /// Use the same `ledger_height` in all three steps, and record balances
     /// before they change: the value stored is the balance at the time of the
     /// `record_balance_snapshot` call, not at `ledger_height`.
+    ///
+    /// # Errors
+    /// * `InvalidSnapshot` if `ledger_height` is greater than the current ledger
     pub fn snapshot(env: Env, ledger_height: u32) -> Result<(), ContractError> {
         Self::ensure_not_paused(&env)?;
         let admin = storage::get_admin(&env);
         admin.require_auth();
-        if ledger_height != env.ledger().sequence() {
-            return Err(ContractError::ExpirationInPast); // snapshot ledger must match current
+        if ledger_height > env.ledger().sequence() {
+            return Err(ContractError::InvalidSnapshot); // snapshot ledger cannot be in the future
         }
         events::snapshot_created(&env, ledger_height);
         Ok(())
@@ -469,15 +473,17 @@ impl LearnToken {
         storage::get_snapshot_balance(&env, &address, ledger_height).unwrap_or(0)
     }
 
-    /// Record an address's balance for a snapshot at the current ledger.
-    /// Admin only; call this for each address whose voting power should be
-    /// available to proposals using this snapshot.
     /// Record `address`'s current balance under `ledger_height`. Admin only.
     ///
     /// This is the primary snapshot API: it must be called once per address
     /// to be able to read that address's balance back with
-    /// [`Self::balance_at`]. Calling it again for the same address and height
-    /// overwrites the stored value with the then-current balance.
+    /// [`Self::balance_at`]. Calls may be spread across ledgers, so an
+    /// electorate larger than one ledger can be recorded (#732). Calling it
+    /// again for the same address and height overwrites the stored value with
+    /// the then-current balance.
+    ///
+    /// # Errors
+    /// * `InvalidSnapshot` if `ledger_height` is greater than the current ledger
     pub fn record_balance_snapshot(
         env: Env,
         address: Address,
@@ -486,8 +492,8 @@ impl LearnToken {
         Self::ensure_not_paused(&env)?;
         let admin = storage::get_admin(&env);
         admin.require_auth();
-        if ledger_height != env.ledger().sequence() {
-            return Err(ContractError::ExpirationInPast); // snapshot ledger must match current
+        if ledger_height > env.ledger().sequence() {
+            return Err(ContractError::InvalidSnapshot); // snapshot ledger cannot be in the future
         }
         let balance = storage::get_balance(&env, &address);
         storage::set_snapshot_balance(&env, &address, ledger_height, balance);
