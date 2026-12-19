@@ -237,6 +237,35 @@ pub fn admin_transfer_cancelled(env: &Env, current_admin: &Address, new_admin: &
     env.events().publish(topics, (current_admin.clone(),));
 }
 
+/// Emitted once when the contract is initialized (#746).
+///
+/// Topics: ["contract_initialized", admin]
+/// Data: (admin, progress_tracker, timestamp)
+pub fn contract_initialized(
+    env: &Env,
+    admin: &Address,
+    progress_tracker: &Address,
+    timestamp: u64,
+) {
+    let topics = (Symbol::new(env, "contract_initialized"), admin.clone());
+    env.events().publish(
+        topics,
+        (admin.clone(), progress_tracker.clone(), timestamp),
+    );
+}
+
+/// Emitted when the admin-transfer delay is changed (#746).
+///
+/// A shorter delay shrinks the window the timelock gives monitors to react, so
+/// changes are emitted with the previous and new values.
+///
+/// Topics: ["admin_transfer_delay_set", admin]
+/// Data: (old_delay, new_delay), both in seconds
+pub fn admin_transfer_delay_set(env: &Env, admin: &Address, old_delay: u64, new_delay: u64) {
+    let topics = (Symbol::new(env, "admin_transfer_delay_set"), admin.clone());
+    env.events().publish(topics, (old_delay, new_delay));
+}
+
 // ── Role Management Events (#551) ────────────────────────────────────────────
 
 /// Emitted when a role is granted to an address (#551).
