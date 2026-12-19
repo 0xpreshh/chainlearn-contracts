@@ -88,8 +88,11 @@ pub struct CredentialNft;
 impl CredentialNft {
     /// Initialize the credential contract with an admin.
     ///
+    /// Requires the authorization of `admin`, so the first caller cannot set
+    /// the admin on someone else's behalf (#734). Rejects the zero address.
+    ///
     /// # Arguments
-    /// * `admin` - Address that can revoke credentials
+    /// * `admin` - Address that can revoke credentials; must sign this call
     /// * `progress_tracker` - Address of the progress-tracker contract used to
     ///   verify course completion before minting
     pub fn initialize(
@@ -97,6 +100,12 @@ impl CredentialNft {
         admin: Address,
         progress_tracker: Address,
     ) -> Result<(), ContractError> {
+        // Initialization must be authorized by the admin key itself, so a
+        // front-runner cannot claim the trust root with an unsigned call (#734).
+        admin.require_auth();
+        if admin == chainlearn_shared::zero_address(&env) {
+            return Err(ContractError::InvalidAddress); // zero address would brick admin operations
+        }
         if env.storage().persistent().has(&CredentialDataKey::Admin) {
             return Err(ContractError::AlreadyInitialized);
         }
@@ -108,8 +117,16 @@ impl CredentialNft {
             &CredentialDataKey::Metadata,
             &ContractMetadata::new(&env, "credential-nft"),
         );
-        // Grant Admin role to the initial admin (#551).
+        // Grant Admin role to the initial admin (#551). The grant is emitted
+        // so the initial role assignment is observable (#746).
         metadata::grant_role(&env, &admin, &AdminRole::Admin);
+        events::role_granted(&env, &admin, &AdminRole::Admin);
+        events::contract_initialized(
+            &env,
+            &admin,
+            &progress_tracker,
+            env.ledger().timestamp(),
+        );
         Ok(())
     }
 
@@ -659,7 +676,9 @@ impl CredentialNft {
     /// Complete a pending admin transfer once its delay has elapsed (#423).
     ///
     /// Must be called by the pending `new_admin` address, proving control of
-    /// that key before it's granted admin rights.
+    /// that key before it's granted admin rights. The outgoing admin's role
+    /// entries (`Admin`, `Minter`, `Pauser`) are revoked, so after acceptance
+    /// the previous admin holds no roles unless they are granted again (#735).
     ///
     /// # Panics
     /// * If there is no pending admin transfer
@@ -685,6 +704,14 @@ impl CredentialNft {
             .get(&CredentialDataKey::Admin)
             .expect("not initialized");
         write_entry(&env, &CredentialDataKey::Admin, &pending.new_admin);
+        // Revoke the outgoing admin's role entries. `has_role` honours
+        // `Role{addr, Admin}` as holding every role, so leaving them would let
+        // a compromised previous admin keep minting, pausing and upgrading
+        // after the handoff (#735). The new admin holds all roles through the
+        // `Admin` key.
+        for role in [AdminRole::Admin, AdminRole::Minter, AdminRole::Pauser] {
+            metadata::revoke_role(&env, &previous_admin, &role);
+        }
         remove_entry(&env, &CredentialDataKey::PendingAdmin);
 
         events::admin_transfer_accepted(&env, &previous_admin, &pending.new_admin);
@@ -763,7 +790,9 @@ impl CredentialNft {
             return Err(ContractError::AdminDelayTooShort); // below minimum delay
         }
 
+        let old_delay = Self::admin_transfer_delay(env.clone());
         write_entry(&env, &CredentialDataKey::AdminTransferDelay, &delay_seconds);
+        events::admin_transfer_delay_set(&env, &admin, old_delay, delay_seconds);
         Ok(())
     }
 
